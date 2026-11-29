@@ -13,8 +13,11 @@ from the previous one). This repository is the last one (CI/CD + deploy) and is 
 design is in that repository's CLAUDE.md).
 
 Production: Railway, https://web-production-8fd24010.up.railway.app (services web + worker
-with embedded beat, PostgreSQL, Redis, a Volume for covers). Deploys from `main` after CI
-("Wait for CI").
+with embedded beat, flower, PostgreSQL, Redis, a Volume for covers, RabbitMQ with a Volume on
+the private network only: rabbitmq.railway.internal, no public domain or TCP Proxy). Deploys
+from `main` after CI ("Wait for CI"). Analytics lives in the same Railway project
+(analytics-web https://analytics-web-production-ea74f495.up.railway.app, analytics-worker,
+analytics-consumer, analytics-postgres, analytics-redis).
 
 ## Stack
 
@@ -82,7 +85,7 @@ Stages of the shared plan that belong to the bookstore:
   `publish_pending()`: FOR UPDATE SKIP LOCKED, oldest first, kombu `confirm_publish` +
   `mandatory` (returned = not routed = stays unsent), stops at the first failure. Task after
   COMMIT (no synchronous fallback) + beat every minute; nightly cleanup after 30 days.
-  `RABBITMQ_URL` empty -> events wait, nothing fails (Railway until stage 6).
+  `RABBITMQ_URL` empty -> events wait, nothing fails.
   `CUSTOMER_KEY_SALT` (HMAC-SHA256 of the user id) is required by production settings, so on
   Railway web, worker AND flower need it. Format `audiobook` is sent as `audio` (contract).
   The contract is owned by Analytics: `../hillel_hw_34_django_analytics/docs/events.md`.
@@ -104,5 +107,15 @@ Stages of the shared plan that belong to the bookstore:
   host.docker.internal in ALLOWED_HOSTS + extra_hosts host-gateway. Daily email = low stock
   only (`send_low_stock_report`, beat "daily-low-stock-report", no email when nothing runs
   out); the sales part is in Analytics' email now.
+- **Stage 6 (done 2026-11-29)**: Analytics and RabbitMQ deployed to the same Railway project,
+  end to end works. Bookstore variables: web and worker `RABBITMQ_URL` =
+  `${{RabbitMQ.RABBITMQ_PRIVATE_URL}}`; web `ANALYTICS_API_URL` =
+  `https://${{analytics-web.RAILWAY_PUBLIC_DOMAIN}}`, `ANALYTICS_API_USERNAME` =
+  bookstore-service, `ANALYTICS_API_PASSWORD`; `ANALYTICS_PUBLIC_URL` in web and worker.
+  Account analytics-service (group Services) created on production, its password =
+  `BOOKSTORE_API_PASSWORD` of analytics-consumer; backfill: 5 orders, 16 days; a test order
+  arrived as order.created / order.paid with status processed. README: section «Фінальний
+  проєкт: книгарня + Analytics» (the shared Mermaid diagram, a copy of Analytics' README),
+  «Деплой на Railway» updated.
 
 Present the detailed plan of a stage before coding it.
