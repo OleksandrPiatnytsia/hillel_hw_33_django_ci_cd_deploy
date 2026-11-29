@@ -7,6 +7,11 @@
 (стан сервісів: [`/health/`](https://web-production-8fd24010.up.railway.app/health/),
 API: [`/api/docs/`](https://web-production-8fd24010.up.railway.app/api/docs/))
 
+**Другий сервіс фінального проєкту — Analytics:**
+[репозиторій](https://github.com/OleksandrPiatnytsia/hillel_hw_34_django_analytics),
+[сайт](https://analytics-web-production-ea74f495.up.railway.app/)
+(див. «Фінальний проєкт: книгарня + Analytics»)
+
 Навчальний Django-проєкт (Hillel). Продовження ДЗ №31 (книгарня з REST API,
 Redis, Celery, nginx). У цьому ДЗ:
 
@@ -1549,12 +1554,57 @@ POST /orders/checkout/  (форма: full_name, phone, address + прихова�
 (`annotate(Sum("items__quantity"))`), сума, бейджі статусів. З `annotate` Django
 ігнорує `Meta.ordering`, тому сортування задано явно: `order_by("-created_at", "-pk")`.
 
+## Фінальний проєкт: книгарня + Analytics
+
+Фінальний проєкт — два сервіси: ця книгарня (ProjectA) й
+[Аналітика](https://github.com/OleksandrPiatnytsia/hillel_hw_34_django_analytics) (ProjectB,
+звіти й дашборди продажів). Події замовлень ідуть в Аналітику через RabbitMQ, REST — для
+звітів на сторінці `/analytics/` і для backfill старих замовлень. На Railway обидва сервіси
+живуть в одному проєкті (див. «Деплой на Railway»).
+
+```mermaid
+flowchart LR
+    subgraph A["Книгарня (ProjectA)"]
+        shop["web: магазин<br/>Django + DRF"]
+        outbox[("OutboxEvent<br/>у транзакції замовлення")]
+        publisher["Celery: публікація<br/>publisher confirms"]
+        page["сторінка /analytics/<br/>для менеджерів"]
+        backfillapi["/api/analytics/orders/"]
+        shop --> outbox --> publisher
+    end
+
+    subgraph MQ["RabbitMQ"]
+        exchange{{"exchange bookstore.events<br/>(topic)"}}
+        queue[["analytics.events<br/>(quorum, durable)"]]
+        dead[["analytics.events.dead"]]
+        exchange -- "order.*" --> queue
+        queue -. "5 невдалих спроб<br/>або зламаний контракт" .-> dead
+    end
+
+    subgraph B["Analytics (ProjectB)"]
+        consumer["consumer<br/>ack після COMMIT"]
+        db[("PostgreSQL<br/>Event, Order, Book,<br/>DailySales")]
+        worker["Celery worker + beat<br/>перерахунок днів, експорт, лист"]
+        web["web: дашборд, звіти<br/>/api/reports/*"]
+        redis[("Redis<br/>кеш, черга Celery")]
+        consumer --> db
+        worker --> db
+        web --> db
+        web --> redis
+        worker --> redis
+    end
+
+    publisher --> exchange
+    queue --> consumer
+    page -- "REST + JWT<br/>(кеш у Redis книгарні)" --> web
+    consumer -. "backfill_orders<br/>REST + JWT" .-> backfillapi
+```
+
 ## Події для Аналітики
 
-Фінальний проєкт — два сервіси: ця книгарня й
-[Аналітика](https://github.com/OleksandrPiatnytsia/hillel_hw_34_django_analytics) (звіти й
-дашборди продажів). Книгарня повідомляє Аналітику про кожне замовлення через RabbitMQ.
-Контракт повідомлень (поля, версія, правила) — `docs/events.md` у репозиторії Аналітики.
+Книгарня повідомляє Аналітику про кожне замовлення через RabbitMQ (схема — у «Фінальний
+проєкт: книгарня + Analytics»). Контракт повідомлень (поля, версія, правила) —
+`docs/events.md` у репозиторії Аналітики.
 
 ```
 create_order() / оплата / cancel_order()
@@ -1603,8 +1653,8 @@ RabbitMQ, Redis чи воркер саме зараз недоступні. Во
   відправлено ще раз — Аналітика пропускає повторний `event_id`;
 - Redis недоступний після COMMIT — задача не ставиться, і покупець **не** чекає на RabbitMQ
   (на відміну від листів); подію відправить Beat;
-- RabbitMQ не налаштовано (`RABBITMQ_URL` і `RABBITMQ_HOST` порожні, як на Railway до деплою
-  Аналітики) — події пишуться в outbox і чекають, помилок немає. Коли RabbitMQ з'явиться, піде
+- RabbitMQ не налаштовано (`RABBITMQ_URL` і `RABBITMQ_HOST` порожні, наприклад сервер без
+  RabbitMQ) — події пишуться в outbox і чекають, помилок немає. Коли RabbitMQ з'явиться, піде
   вся накопичена історія.
 
 **Адмінка** («Події для Аналітики»): лише перегляд, фільтр «відправлено / чекає», пошук за
@@ -1675,8 +1725,8 @@ class SalesAnalyticsView(AnalyticsBaseView):
   один токен. На 401 — новий токен і ще одна спроба.
 - **Таймаути** 3 с на з'єднання і 10 с на відповідь; один повтор на 502 / 503 / 504.
 - **Помилки** (`AnalyticsError`):
-  - `AnalyticsNotConfigured` — `ANALYTICS_API_URL` або пароль порожні (Railway до деплою
-    Аналітики): сторінка пише «Аналітику ще не підключено», запитів немає;
+  - `AnalyticsNotConfigured` — `ANALYTICS_API_URL` або пароль порожні (Аналітику ще не
+    підключено): сторінка пише «Аналітику ще не підключено», запитів немає;
   - `AnalyticsUnavailable` — немає з'єднання, таймаут, 5xx, 429, не JSON: warning у лог;
     після збою 60 с (`ANALYTICS_DOWN_TIMEOUT`) Аналітику не питають зовсім, щоб кожне
     відкриття сторінки не чекало таймаутів;
@@ -2511,7 +2561,12 @@ GitHub (main) ── CI зелений ──► Railway: збірка з Docker
                                    ├─ worker   celery worker -B (Beat усередині)
                                    ├─ flower   панель Celery, свій домен, вхід за логіном
                                    ├─ Postgres
-                                   └─ Redis    кеш, сесії, черга Celery
+                                   ├─ Redis    кеш, сесії, черга Celery
+                                   └─ RabbitMQ події для Analytics; лише внутрішня мережа
+                                               (rabbitmq.railway.internal), Volume
+
+У тому самому проєкті Railway: analytics-web, analytics-worker, analytics-consumer,
+analytics-postgres, analytics-redis (деталі — README Analytics)
 ```
 
 Конфігурація — в інтерфейсі Railway, а не у файлі: `railway.json` / `railway.toml`
@@ -2526,6 +2581,7 @@ Railway оголосив застарілими (нові сервіси вже 
 | `flower` | той самий репозиторій | `celery -A config flower --port=5555 --purge_offline_workers=60` | Generate Domain на порт 5555; Healthcheck Path `/healthcheck`; без Volume; Wait for CI |
 | `Postgres` | шаблон Railway | — | дає `DATABASE_URL` |
 | `Redis` | шаблон Railway | — | дає `REDIS_URL` |
+| `RabbitMQ` | шаблон Railway | — | Volume; без публічного домену й TCP Proxy (до брокера ходять лише сервіси проєкту); дає `RABBITMQ_PRIVATE_URL` |
 
 - **Один образ — три сервіси.** `web`, `worker` і `flower` збираються з того самого
   коду, відрізняється лише команда, як `web`, `celery` і `flower` у `docker-compose.yml`.
@@ -2557,7 +2613,10 @@ Railway оголосив застарілими (нові сервіси вже 
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production` | так | так |
 | `SENTRY_ISSUES_URL` | посилання в профілі | — |
 | `CUSTOMER_KEY_SALT` | **обов'язкова**: без неї production-налаштування не стартують | та сама, що у web |
-| `RABBITMQ_URL` | поки не задається: події чекають в outbox до деплою Аналітики | — |
+| `RABBITMQ_URL` | `${{RabbitMQ.RABBITMQ_PRIVATE_URL}}` (задача після COMMIT) | те саме (Beat і задачі відправлення) |
+| `ANALYTICS_API_URL` | `https://${{analytics-web.RAILWAY_PUBLIC_DOMAIN}}` | — |
+| `ANALYTICS_API_USERNAME`, `ANALYTICS_API_PASSWORD` | `bookstore-service` і його пароль в Аналітиці | — |
+| `ANALYTICS_PUBLIC_URL` | `https://${{analytics-web.RAILWAY_PUBLIC_DOMAIN}}` (посилання на `/analytics/`) | те саме (посилання в щоденному листі) |
 
 Змінні `flower`:
 
@@ -2583,9 +2642,15 @@ railway ssh --service web                          # shell у контейнер
 python manage.py createsuperuser
 python manage.py seed_books                        # демо-каталог, якщо даних немає
 python manage.py update_exchange_rates             # курси одразу, не чекаючи Beat
+python manage.py create_service_account analytics-service   # акаунт для backfill Аналітики
 ```
 
 Без курсів сайт пропонує лише гривню; далі курси оновлює Beat у worker.
+
+Пароль `analytics-service` команда бере з `ANALYTICS_SERVICE_PASSWORD`, а у web на Railway
+цієї змінної немає, тож питає його двічі в терміналі (у history shell він не потрапляє).
+Той самий пароль — `BOOKSTORE_API_PASSWORD` сервісу analytics-consumer; після цього в
+Аналітиці запускається `backfill_orders` (див. README Analytics).
 
 - **Stripe:** Dashboard (Test mode) → Developers → Webhooks → Add destination:
   Your account, payload **Snapshot** (код читає `event.data.object`), 4 події
@@ -2628,7 +2693,10 @@ python manage.py update_exchange_rates             # курси одразу, н
 - обкладинка після Redeploy на місці (файли у Volume, а не в контейнері);
 - тестова оплата карткою `4242 4242 4242 4242` (замовлення в гривнях і в доларах) →
   «Оплачено», у Stripe подія з відповіддю 200;
-- `/sentry-debug/` (суперкористувач) → помилка в Sentry з `environment: production`.
+- `/sentry-debug/` (суперкористувач) → помилка в Sentry з `environment: production`;
+- тестове замовлення й оплата → в Аналітиці події `order.created` / `order.paid` зі
+  статусом processed, в адмінці книгарні «Події для Аналітики» — відправлені;
+- `/analytics/` менеджером — плитки, графік і книги без жовтого повідомлення.
 
 ## Redis
 
